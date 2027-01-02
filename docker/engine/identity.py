@@ -168,7 +168,13 @@ async def fetch_taobao_identity(
     }
 
 
-def _render_pdd_identity(uid: str, access_token: str, cookies: dict[str, str]) -> dict[str, Any]:
+def _render_pdd_identity(
+    uid: str,
+    access_token: str,
+    cookies: dict[str, str],
+    *,
+    profile: str = "",
+) -> dict[str, Any]:
     """Run the isolated headless Chromium worker to read the official PDD identity-code page."""
     if not sys.platform.startswith("linux"):
         return {"state": "unsupported"}
@@ -184,12 +190,24 @@ def _render_pdd_identity(uid: str, access_token: str, cookies: dict[str, str]) -
             Path(__file__).with_name(name).read_text(encoding="utf-8")
             for name in ("browser.py", "pdd_render.py")
         ) + "\nrun_worker(read_identity)\n"
-        options = {
+        options: dict[str, Any] = {
+            "site": "pdd",
             "uid": uid,
             "token": access_token,
             "cookies": cookies,
             "ua": _MOBILE_UA,
         }
+        if profile and re.fullmatch(r"[a-f0-9]{64}", profile):
+            from .providers import _profile_parent
+            try:
+                options["profile"] = profile
+                options["profile_parent"] = _profile_parent(
+                    privileges.get("user", os.geteuid()),
+                    privileges.get("group", os.getegid()),
+                )
+            except (OSError, ValueError):
+                options.pop("profile", None)
+                options.pop("profile_parent", None)
         with subprocess.Popen(
             ["/usr/bin/python3", "-I", "-c", worker],
             cwd="/tmp",
@@ -332,6 +350,7 @@ async def fetch_pdd_identity(
     cookie: str,
     *,
     access_token: str = "",
+    profile: str = "",
 ) -> dict[str, Any]:
     """Fetch a Pinduoduo pickup identity code via direct APIs, falling back to headless Chromium."""
     cookies = parse_cookie_header(cookie)
@@ -408,7 +427,7 @@ async def fetch_pdd_identity(
         direct_err = direct_err or err
 
     # Layer 3: Isolated headless Chromium opening the official /mdkd/package?tab=ID_CODE page.
-    rendered = await asyncio.to_thread(_render_pdd_identity, uid, token, cookies)
+    rendered = await asyncio.to_thread(_render_pdd_identity, uid, token, cookies, profile=profile)
     state = rendered.get("state")
     if state == "ok":
         built = _build_pdd_result(
@@ -506,6 +525,7 @@ async def fetch_identity_code(
     creds: dict[str, Any],
     *,
     mode: str = "",
+    profile: str = "",
 ) -> dict[str, Any]:
     """Dispatch identity code lookup for a supported account."""
     cookie = str(creds.get("cookie") or "").strip()
@@ -517,6 +537,7 @@ async def fetch_identity_code(
             session,
             cookie,
             access_token=str(creds.get("access_token") or ""),
+            profile=profile,
         )
     if site == "jd":
         return await fetch_jd_identity(session, cookie)

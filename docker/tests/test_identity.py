@@ -241,6 +241,60 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(CainiaoAuthError):
             await fetch_identity_code(expired, "jd", {"cookie": "pt_pin=alice; pt_key=k1"})
 
+    def test_pdd_import_preserves_full_cookie_jar(self) -> None:
+        from engine.api import parse_cookie_header
+        from engine.web_login import import_session
+
+        raw = "PDDAccessToken=tok123; pdd_user_id=98765; pdd_user_uin=UIN99; api_uid=API88; _nano_fp=FP77"
+        creds = import_session("pdd", raw)
+        parsed = parse_cookie_header(creds["cookie"])
+        self.assertEqual(creds["access_token"], "tok123")
+        self.assertEqual(parsed["PDDAccessToken"], "tok123")
+        self.assertEqual(parsed["pdd_user_id"], "98765")
+        self.assertEqual(parsed["pdd_user_uin"], "UIN99")
+        self.assertEqual(parsed["api_uid"], "API88")
+        self.assertEqual(parsed["_nano_fp"], "FP77")
+
+    async def test_pdd_identity_passes_profile_to_browser_fallback(self) -> None:
+        from unittest.mock import patch
+
+        blocked = _FakeSession([
+            ("pre/check", _FakeResp({}, status=424)),
+            ("generate_identification_code", _FakeResp({}, status=424)),
+        ])
+        cookie = "pdd_user_id=98765; PDDAccessToken=tok123"
+        prof = "a" * 64
+        with patch(
+            "engine.identity._render_pdd_identity",
+            return_value={"state": "ok", "code": "PDD_PROF_1", "expire_mills": 600000},
+        ) as mock_render:
+            out = await fetch_identity_code(blocked, "pdd", {"cookie": cookie}, profile=prof)
+        self.assertEqual(out["code"], "PDD_PROF_1")
+        mock_render.assert_called_once()
+        self.assertEqual(mock_render.call_args.kwargs.get("profile"), prof)
+
+    def test_pdd_browser_login_prefers_newest_token_on_reused_profile(self) -> None:
+        # Simulate a reused profile with a stale PDDAccessToken listed before the freshly issued one.
+        rows = [
+            {"name": "PDDAccessToken", "value": "OLD_EXPIRED_TOKEN", "expires": 1700000100},
+            {"name": "pdd_user_id", "value": "98765", "expires": 1700000100},
+            {"name": "PDDAccessToken", "value": "NEW_FRESH_TOKEN", "expires": 1800000900},
+            {"name": "api_uid", "value": "API_UID_1", "expires": 1800000900},
+        ]
+        # Import browser_login without requiring playwright/qrcode in unit tests.
+        import ast
+        from engine.web_login import import_session
+
+        src = (DOCKER_DIR / "workspace.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "browser_login")
+        ns = {"import_session": import_session}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "workspace.py", "exec"), ns)
+        creds = ns["browser_login"]("pdd", rows)
+        self.assertEqual(creds["access_token"], "NEW_FRESH_TOKEN")
+        self.assertIn("PDDAccessToken=NEW_FRESH_TOKEN", creds["cookie"])
+        self.assertIn("api_uid=API_UID_1", creds["cookie"])
+
 
 if __name__ == "__main__":
     unittest.main()

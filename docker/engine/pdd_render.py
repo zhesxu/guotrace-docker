@@ -206,11 +206,28 @@ def read_identity(page, options):
         cookie_map["pdd_user_id"] = uid
     if token:
         cookie_map["PDDAccessToken"] = token
+    existing = set()
+    if page.private_profile:
+        try:
+            for item in page.command("Network.getCookies", urls=[_URL, _ID_ALT_ORIGIN]).get("cookies", []):
+                if item.get("name") and item.get("value"):
+                    existing.add(item["name"])
+        except Exception:
+            pass
+    if token:
+        for dom in ("mobile.yangkeduo.com", ".yangkeduo.com", "m.pinduoduo.net", ".pinduoduo.net"):
+            try:
+                page.command("Network.deleteCookies", name="PDDAccessToken", domain=dom)
+            except Exception:
+                pass
     cookies = []
-    for origin_url in (_URL, _ID_ALT_ORIGIN):
+    for domain in (".yangkeduo.com", ".pinduoduo.net"):
         for key, value in cookie_map.items():
-            cookies.append({"name": key, "value": value, "url": origin_url, "path": "/", "secure": True})
-    page.command("Network.setCookies", cookies=cookies)
+            if page.private_profile and key in existing and key not in ("PDDAccessToken", "pdd_user_id", "pdduid"):
+                continue
+            cookies.append({"name": key, "value": value, "domain": domain, "path": "/", "secure": True})
+    if cookies:
+        page.command("Network.setCookies", cookies=cookies)
     page.command("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
     page.command("Page.navigate", url=_ID_URL)
     login_hits = 0

@@ -17,6 +17,7 @@ from engine.providers import FengchaoClient
 from engine.qr_login import TaobaoQrLogin
 from engine.xiaomi_qr import XiaomiQrLogin
 from engine.web_login import import_session, SessionImportError
+from engine.pdd_render import _ID_ALT_ORIGIN as PDD_ID_ALT_ORIGIN, _ID_PROXY_SCRIPT as PDD_ID_PROXY_SCRIPT, _ID_URL as PDD_ID_URL
 
 SITES = {
     'jd': ('jd.com', '360buyimg.com', 'jdstatic.com', 'jdpay.com', 'jdcdn.com'),
@@ -40,7 +41,7 @@ def allowed(site, url, top=False):
         if top:
             domains = {'jd': ('jd.com',), 'taobao': ('taobao.com', 'tmall.com'),
                        'cainiao': ('taobao.com', 'tmall.com', 'cainiao.com'),
-                       'pdd': ('yangkeduo.com', 'pinduoduo.com')}[site]
+                       'pdd': ('yangkeduo.com', 'pinduoduo.com', 'pinduoduo.net')}[site]
         return any(host == d or host.endswith('.' + d) for d in domains)
     except (KeyError, ValueError):
         return False
@@ -82,9 +83,20 @@ JD_BOX = """() => {
 def browser_login(site, rows):
     # Only cookies matching the official order URL from this login's isolated context.
     fields = {}
-    for c in rows:
-        if c['name'] not in fields and not any(k in c['value'] for k in '\r\n;'):
-            fields[c['name']] = c['value']
+    if site == 'pdd':
+        best_exp = {}
+        for c in rows:
+            name, val = c['name'], c['value']
+            if any(k in val for k in '\r\n;'):
+                continue
+            exp = float(c.get('expires') or -1)
+            if name not in fields or (exp > 0 and exp > best_exp.get(name, -1)):
+                fields[name] = val
+                best_exp[name] = exp
+    else:
+        for c in rows:
+            if c['name'] not in fields and not any(k in c['value'] for k in '\r\n;'):
+                fields[c['name']] = c['value']
     return import_session(site, '; '.join(k + '=' + v for k, v in fields.items()))
 
 
@@ -134,6 +146,8 @@ class Workspace:
                       '--disk-cache-size=33554432', '--disable-features=Translate'],
             )
             await self.context.route('**/*', self._filter)
+            if self.site == 'pdd':
+                await self.context.add_init_script(PDD_ID_PROXY_SCRIPT)
             if self.site == 'jd' and previous:
                 self.started_with = await self._jd_binding()
             if self.site in ('taobao', 'cainiao') and not previous:
@@ -171,7 +185,8 @@ class Workspace:
 
     async def home(self):
         page = self.page()
-        response = await page.goto(portal(self.site), wait_until='commit', timeout=32000)
+        target = PDD_ID_URL if self.site == 'pdd' else portal(self.site)
+        response = await page.goto(target, wait_until='commit', timeout=32000)
         if self.orders_only:
             if response and response.status == 429:
                 raise CainiaoRateLimitError()
@@ -315,7 +330,11 @@ class Workspace:
     async def credentials(self, data):
         if self.context:
             # Do not visit or read any profile outside the one created for this transaction.
-            rows = await self.context.cookies([portal(self.site)])
+            urls = [portal(self.site)]
+            if self.site == 'pdd':
+                cur = self.page().url if self.context.pages else ''
+                urls = ([cur] if allowed('pdd', cur, True) else []) + [PDD_ID_URL, PDD_ID_ALT_ORIGIN, portal(self.site)]
+            rows = await self.context.cookies(urls)
             return browser_login(self.site, rows)
         if self.verified:
             return self.verified

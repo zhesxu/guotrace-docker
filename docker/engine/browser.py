@@ -201,12 +201,19 @@ def run_worker(reader):
         profile_dir(options["profile_parent"], key, remove=True)
         print('{"state":"removed"}')
         return
-    profile = profile_dir(options["profile_parent"], key) if key and options.get("site") == "desktop" else None
+    profile = None
+    if key and options.get("site") == "desktop":
+        profile = profile_dir(options["profile_parent"], key)
+    elif key and options.get("site") == "pdd":
+        try:
+            profile = profile_dir(options["profile_parent"], key)
+        except (OSError, ValueError):
+            profile = None
     with tempfile.TemporaryDirectory(prefix="guotrace-browser-", ignore_cleanup_errors=True) as directory:
         page = Page(directory, profile)
         try:
             result = reader(page, options)
-            if profile and result.get("state") in ("orders", "empty"):
+            if profile and options.get("site") == "desktop" and result.get("state") in ("orders", "empty"):
                 names = page.profile_names(options["cookies"], "https://order.jd.com/center/list.action")
                 if not {"pin", "thor"} <= names:
                     result = {"state": "login"}

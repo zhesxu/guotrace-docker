@@ -273,9 +273,7 @@ def import_session(platform: str, value: str, *, jd_source: str = "auto") -> dic
     elif platform == PLATFORM_PDD:
         token = cookies.get("PDDAccessToken") or headers.get("accesstoken")
         if token and not re.search(r"[\s;]", token):
-            keep = {"PDDAccessToken": token}
-            for name in ("pdd_user_id", "pdduid"):
-                if cookies.get(name):
-                    keep[name] = cookies[name]
+            keep = dict(cookies)
+            keep["PDDAccessToken"] = token
             return {CONF_ACCESS_TOKEN: token, CONF_COOKIE: format_cookie_header(keep)}
     raise SessionImportError("web_jd_incomplete" if platform == PLATFORM_JD else "web_pdd_incomplete")

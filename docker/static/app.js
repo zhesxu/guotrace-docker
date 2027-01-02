@@ -638,7 +638,7 @@ function add(a,draft){
  function select(){
   const key=site.value;
   name.value=a?.name||'我的'+sites[key];
-  $('#modes').innerHTML=modes[key].map(k=>'<button data-mode="'+k+'">'+methods[k]+'</button>').join('');
+  $('#modes').innerHTML=modes[key].map(k=>'<button data-mode="'+k+'">'+methods[k]+(key==='pdd'&&k==='web'?'(建议使用)':'')+'</button>').join('');
   function use(k){
    for(const btn of $('#modes').children)btn.classList.toggle('active',btn.dataset.mode===k);
    const tips={jd:'请用京东 App 扫码，进入国内站「我的订单」。',pdd:'在拼多多订单页选择官网提供的授权入口。仅支持扫码或点击确认。',taobao:'使用手机淘宝扫码确认，授权后保存。',cainiao:'菜鸟包裹通过淘宝物流页授权，请用对应淘宝账号。',xiaomi:'用小米账号扫码授权小米快递。'};
