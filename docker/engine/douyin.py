@@ -96,7 +96,12 @@ _WORD_RE = (
 )
 _OFF_RE = (
     r"^(?:待付款|待支付|等待付款|已取消|已关闭|交易关闭|订单关闭|"
-    r"订单已取消|退款中|退款成功|已退款|售后中)$"
+    r"订单已取消|退款中|退款成功|已退款|售后中|"
+    r"待使用|待核销|待消费|可使用|已使用|已核销|已消费|已过期|已失效|"
+    r"待入住|待出行|待取票|待兑换)$"
+)
+_VIRTUAL_RE = re.compile(
+    r"(?:有效期至|去使用|去核销|免预约|到店核销|团购券|代金券|核销码|消费券|凭码消费)"
 )
 _STATUS_KEY_RE = (
     r"^(?:shop_order_status|order_status|final_status|main_status|"
@@ -427,7 +432,9 @@ class DouyinClient(BaseProvider):
         all_leaves = _leaves(nodes, collect)
         status_leaves = [item for item in all_leaves if not _NON_STATUS_KEY_RE.search(item[0])]
 
-        if _pick(status_leaves, _STATUS_KEY_RE, _OFF_RE, flags=re.I):
+        if _pick(status_leaves, _STATUS_KEY_RE, _OFF_RE, flags=re.I) or _pick(
+            status_leaves, _TEXT_RE, _OFF_RE, flags=re.I
+        ):
             return None
 
         word = (
@@ -451,11 +458,6 @@ class DouyinClient(BaseProvider):
             else:
                 return None
 
-        if not from_pending_tab and not from_receiving_tab and _pick(
-            status_leaves, _TEXT_RE, _OFF_RE, flags=re.I
-        ):
-            return None
-
         way = next((o.get("logistics") for o in nodes if isinstance(o, dict) and o.get("logistics")), None)
         steps = _steps_of(way)
         # Only truly unshipped orders skip waybill lookup. Orders in tab=3 (待收货)
@@ -478,6 +480,8 @@ class DouyinClient(BaseProvider):
                 lambda v: v != order_id and _valid_tracking(v),
                 flags=re.I,
             ).upper()
+        if not tracking and not steps and any(_VIRTUAL_RE.search(val) for _, val in all_leaves):
+            return None
         title = (goods[0]["name"] if goods else "抖音商城订单") + (
             f" 等 {len(goods)} 件" if len(goods) > 1 else ""
         )

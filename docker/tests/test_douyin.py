@@ -131,3 +131,36 @@ class TestDouyinProvider(IsolatedAsyncioTestCase):
 
         self.assertEqual(queried[0], active_id)
         self.assertTrue(any(p.tracking_number == f"SF{active_id[-13:]}" for p in snap.parcels))
+
+    async def test_local_life_voucher_in_tab3_is_filtered_out(self):
+        client = self._client()
+        oid1 = "7588123456789012350"
+        oid2 = "7588123456789012351"
+        tab3 = {
+            "data": {
+                f"order_{oid1}": {
+                    "shop_order_id": oid1,
+                    "product_name": "【新客福利】招牌槐花粉（中杯）",
+                    "status_desc": "待使用",
+                    "create_time": "2026-09-29 16:33:00",
+                },
+                f"order_{oid2}": {
+                    "shop_order_id": oid2,
+                    "product_name": "另一张团购券",
+                    "expire_text": "有效期至 2027.09.24",
+                    "button_text": "去使用",
+                    "create_time": "2026-09-29 16:35:00",
+                },
+            }
+        }
+        empty = {"data": {}}
+        with (
+            patch.object(client, "_ask_list", new=AsyncMock(side_effect=[tab3, empty, empty])),
+            patch.object(client, "_ask_way", new=AsyncMock()) as ask_way,
+            patch("engine.douyin.asyncio.sleep", new=AsyncMock()),
+        ):
+            snap = await client.async_fetch_snapshot("抖音", detail_limit=6)
+
+        ask_way.assert_not_awaited()
+        self.assertEqual(len(snap.parcels), 0)
+        self.assertEqual(len(snap.untracked_orders), 0)
