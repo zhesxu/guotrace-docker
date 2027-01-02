@@ -47,3 +47,32 @@
       .gt-map-info strong { display:block; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .gt-map-info small { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin-top:3px; overflow-wrap:anywhere; }
       .gt-map-info button, .gt-locate { background:var(--gt-accent-soft); border:0; cursor:pointer; color:var(--gt-accent); font-size:13px; padding:7px 10px; border-radius:9px; }
+
+/* Identity code page */
+#identity{display:grid;gap:16px;max-width:720px}
+.id-tabs{display:flex;gap:8px;flex-wrap:wrap}
+.id-tab{padding:10px 20px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:var(--muted)}
+.id-tab small{margin-left:4px;font-weight:500;opacity:.75}
+.id-tab.active{background:var(--soft);color:var(--teal);border-color:transparent}
+.id-card{border-radius:20px;background:var(--surface);border:1px solid var(--line);padding:24px;display:grid;gap:18px}
+.id-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.id-head select{height:38px;padding:6px 12px;font-size:14px}
+.id-mode{display:flex;gap:6px;background:var(--bg);padding:4px;border-radius:12px}
+.id-mode button{border:0;background:transparent;color:var(--muted);padding:6px 12px;border-radius:9px;font-size:13px}
+.id-mode button.active{background:var(--surface);color:var(--teal);box-shadow:0 1px 4px #0001}
+.id-stage{background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px 18px 18px;text-align:center}
+.id-loading,.id-error{background:var(--bg);padding:40px 20px;display:grid;gap:14px;justify-items:center}
+.id-barcode{display:block;width:min(100%,460px);height:auto;margin:0 auto}
+.id-digits{margin-top:12px;font-size:24px;font-weight:700;letter-spacing:.12em;color:#111;font-variant-numeric:tabular-nums;user-select:all;word-break:break-all}
+.id-meta{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--muted);align-items:center}
+.id-meta b{color:var(--ink);font-variant-numeric:tabular-nums}
+.id-ttl{margin-left:auto}
+.id-actions{justify-content:flex-start}
+.id-empty{padding:44px 20px}
+@media(max-width:680px){
+ .id-card{padding:16px}
+ .id-digits{font-size:20px;letter-spacing:.08em}
+ .id-ttl{margin-left:0}
+ .id-tabs{display:grid;grid-template-columns:repeat(3,1fr)}
+ .id-tab{padding:10px 6px;text-align:center}
+}
