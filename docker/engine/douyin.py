@@ -61,22 +61,33 @@ _NUMBER_STATUS = {
     "101": "部分发货",
     "5": "交易成功",
 }
+# Truly unshipped states that have no waybill yet (skip waybill lookup).
+_UNSHIPPED_RE = re.compile(
+    r"(?:待发货|等待(?:卖家|商家)?发货|商家备货中?|备货中|待出库|等待出库|"
+    r"买家已付款|预计[^，,。]{0,12}发货)"
+)
 _PENDING_STATUS_RE = re.compile(
     r"(?:待发货|等待(?:卖家|商家)?发货|商家备货中?|备货中|待出库|等待出库|"
     r"待揽收|等待揽收|买家已付款|部分发货|预计[^，,。]{0,12}发货)"
 )
-_SHIPPED_OR_DONE = {
-    "已发货",
-    "待收货",
-    "运输中",
-    "派送中",
-    "待取件",
+_SHIPPED_PHRASE_RE = re.compile(
+    r"(?:商家已发货|卖家已发货|包裹已发出|正在安排[^，,。]{0,16}揽收|等待[^，,。]{0,10}揽收|待揽收|部分发货)"
+)
+_DONE_STATUSES = {
     "已签收",
     "交易成功",
     "交易完成",
     "已完成",
     "待评价",
     "已收货",
+}
+_SHIPPED_OR_DONE = {
+    "已发货",
+    "待收货",
+    "运输中",
+    "派送中",
+    "待取件",
+    *_DONE_STATUSES,
 }
 _WORD_RE = (
     r"^(?:待发货|等待(?:卖家|商家)?发货|商家备货中?|备货中|待出库|等待出库|"
@@ -365,6 +376,9 @@ class DouyinClient(BaseProvider):
         }
         return await self._ask(_LIST_URL, _HOME, body=body)
 
+    async def _ask_page(self, tab: str) -> dict[str, Any]:
+        return await self._ask(f"{_OLD}/order/page?tab={quote(tab)}&page=0{_MORE}", _H5)
+
     async def _ask_way(self, order_id: str) -> dict[str, Any]:
         payload = await self._ask(
             f"{_OLD}/logistics/ajaxindex?id={quote(order_id)}{_MORE}",
@@ -401,6 +415,7 @@ class DouyinClient(BaseProvider):
         nodes: list[Any],
         *,
         from_pending_tab: bool = False,
+        from_receiving_tab: bool = False,
     ) -> dict[str, Any] | None:
         goods: list[dict[str, str]] = []
 
@@ -418,6 +433,8 @@ class DouyinClient(BaseProvider):
         word = (
             _pick(status_leaves, _STATUS_KEY_RE, _WORD_RE, flags=re.I)
             or _pick(status_leaves, _TEXT_RE, _WORD_RE, flags=re.I)
+            or _pick(status_leaves, _STATUS_KEY_RE, _SHIPPED_PHRASE_RE.pattern, flags=re.I)
+            or _pick(status_leaves, _TEXT_RE, _SHIPPED_PHRASE_RE.pattern, flags=re.I)
             or _pick(status_leaves, _STATUS_KEY_RE, _PENDING_STATUS_RE.pattern, flags=re.I)
             or _pick(status_leaves, _TEXT_RE, _PENDING_STATUS_RE.pattern, flags=re.I)
             or _NUMBER_STATUS.get(
@@ -427,21 +444,34 @@ class DouyinClient(BaseProvider):
             )
         )
         if not word:
-            if from_pending_tab:
+            if from_receiving_tab:
+                word = "待收货"
+            elif from_pending_tab:
                 word = "待发货"
             else:
                 return None
 
-        if not from_pending_tab and _pick(status_leaves, _TEXT_RE, _OFF_RE, flags=re.I):
+        if not from_pending_tab and not from_receiving_tab and _pick(
+            status_leaves, _TEXT_RE, _OFF_RE, flags=re.I
+        ):
             return None
 
         way = next((o.get("logistics") for o in nodes if isinstance(o, dict) and o.get("logistics")), None)
         steps = _steps_of(way)
-        pending = bool(_PENDING_STATUS_RE.search(word)) or (
-            from_pending_tab and word not in _SHIPPED_OR_DONE
+        # Only truly unshipped orders skip waybill lookup. Orders in tab=3 (待收货)
+        # or with 待揽收/等待揽收/部分发货/正在安排...揽收 already have waybills.
+        awaiting_pickup = bool(_SHIPPED_PHRASE_RE.search(word))
+        unshipped = (
+            not from_receiving_tab
+            and not awaiting_pickup
+            and not steps
+            and (
+                bool(_UNSHIPPED_RE.search(word))
+                or (from_pending_tab and word not in _SHIPPED_OR_DONE)
+            )
         )
         tracking = ""
-        if not pending or word == "部分发货" or steps:
+        if not unshipped or steps:
             tracking = _pick(
                 all_leaves,
                 _TRACKING_KEY_RE,
@@ -467,13 +497,18 @@ class DouyinClient(BaseProvider):
             or "抖音商城",
             "title": title,
             "image_url": next((g["pic"] for g in goods if g["pic"]), "") or _photo(all_leaves),
-            "raw_status": "已签收" if _signed_in(way) else word,
-            "pending": pending,
+            "raw_status": "已签收" if _signed_in(way) else ("待收货" if from_receiving_tab and awaiting_pickup else word),
+            "pending": unshipped,
+            "from_receiving_tab": from_receiving_tab,
             "pickup_code": _pick(all_leaves, r"^pick(up)?_?code$", r"^[A-Za-z0-9-]{3,20}$"),
             "timeline": steps,
             "latest_event": steps[0].text
             if steps
-            else _pick(all_leaves, r"^extend_title$", r"[\u4e00-\u9fa5]{4}"),
+            else (
+                word
+                if awaiting_pickup and word not in ("部分发货", "待揽收", "等待揽收")
+                else _pick(all_leaves, r"^extend_title$", r"[\u4e00-\u9fa5]{4}")
+            ),
             "latest_time": steps[0].time if steps else scan_time(_pick(all_leaves, r"^receipt_time$")),
             "order_time": order_time,
         }
@@ -489,7 +524,7 @@ class DouyinClient(BaseProvider):
         partial = False
         warning = ""
 
-        for tab, max_pages in ((3, 2), (2, 2), (0, 1)):
+        for tab, max_pages in ((3, 4), (2, 2), (0, 1)):
             try:
                 first = await self._ask_list(tab)
             except (CainiaoAuthError, CainiaoSessionExpired):
@@ -499,8 +534,6 @@ class DouyinClient(BaseProvider):
                 warning = "抖音接口访问频繁，已保留已读取的订单。"
                 break
             except CainiaoError:
-                if not all_nodes and tab == 3:
-                    raise
                 partial = True
                 continue
 
@@ -524,6 +557,21 @@ class DouyinClient(BaseProvider):
                 pages += 1
             await asyncio.sleep(0.7)
 
+        if not all_nodes:
+            for page_tab, tab_num in (("delivery", 3), ("all", 0)):
+                try:
+                    fallback = await self._ask_page(page_tab)
+                except (CainiaoAuthError, CainiaoSessionExpired):
+                    raise
+                except CainiaoError:
+                    continue
+                for oid, nodes in _orders_in(fallback).items():
+                    order_tabs.setdefault(oid, set()).add(tab_num)
+                    all_nodes.setdefault(oid, nodes)
+                await asyncio.sleep(0.5)
+            if all_nodes:
+                partial = True
+
         parsed = [
             p
             for oid, nodes in all_nodes.items()
@@ -532,6 +580,7 @@ class DouyinClient(BaseProvider):
                     oid,
                     nodes,
                     from_pending_tab=2 in order_tabs.get(oid, ()) and 3 not in order_tabs.get(oid, ()),
+                    from_receiving_tab=3 in order_tabs.get(oid, ()),
                 )
             )
         ]
@@ -546,6 +595,13 @@ class DouyinClient(BaseProvider):
                 or not self._way_cache[p["order_id"]].get("signed")
             )
         ]
+        # Query active / receiving-tab orders before historical completed orders.
+        need_way.sort(
+            key=lambda item: (
+                item["raw_status"] in _DONE_STATUSES,
+                not item["from_receiving_tab"],
+            )
+        )
         limit = min(max(0, int(detail_limit)), 6)
         for idx, item in enumerate(need_way[:limit]):
             if idx:
@@ -570,16 +626,20 @@ class DouyinClient(BaseProvider):
             way = self._way_cache.get(item["order_id"], {})
             tracking = way.get("tracking") or item["tracking"]
             if not tracking:
-                if item["pending"] or item["raw_status"] != "已签收":
+                if item["pending"] or item["raw_status"] not in _DONE_STATUSES:
                     untracked.append(
                         {
                             "order_key": item["order_key"],
                             "source": self.platform,
-                            "kind": "pending_shipment" if item["pending"] else "order",
+                            "kind": "pending_shipment" if item["pending"] else "in_transit",
                             "title": item["title"],
                             "image_url": item["image_url"],
+                            "carrier": way.get("carrier") or item["carrier"],
                             "status": item["raw_status"],
-                            "date": item["order_time"],
+                            "latest_event": (way.get("timeline") or item["timeline"])[0].text
+                            if (way.get("timeline") or item["timeline"])
+                            else item["latest_event"],
+                            "date": item["latest_time"] or item["order_time"],
                         }
                     )
                 continue

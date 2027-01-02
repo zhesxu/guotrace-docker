@@ -89,13 +89,21 @@ def serialize(snapshot, entry):
         rows.append(row)
     for order in snapshot.untracked_orders:
         status = str(order.get('status', ''))
-        if order.get('kind') != 'pending_shipment' and not any(
-                label in status for label in ('待发货', '待出库', '等待发货', '已下单', '商家备货')):
+        kind = str(order.get('kind', ''))
+        if kind == 'in_transit':
+            canonical = 'in_transit'
+        elif kind == 'pending_shipment' or any(
+                label in status for label in ('待发货', '待出库', '等待发货', '已下单', '商家备货', '待揽收', '等待揽收')):
+            canonical = 'pending_shipment'
+        else:
             continue
         key = order.get('order_key') or str(order)
         rows.append(dict(parcel_id='pending-' + hashlib.sha256(key.encode()).hexdigest()[:20],
                          entry_id=entry, title=order.get('title') or '待发货订单',
-                         canonical_status='pending_shipment', latest_event=status,
+                         carrier=order.get('carrier') or '',
+                         canonical_status=canonical,
+                         raw_status=status,
+                         latest_event=order.get('latest_event') or status,
                          latest_time=order.get('date', ''), image_url=safe_image(order.get('image_url')),
                          timeline=[], tracking_number=''))
     return rows
