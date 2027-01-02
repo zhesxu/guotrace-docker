@@ -1,0 +1,169 @@
+"""Unit tests for Taobao/Cainiao, Pinduoduo, and JD pickup identity codes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import types
+import unittest
+
+DOCKER_DIR = Path(__file__).resolve().parents[1]
+if str(DOCKER_DIR) not in sys.path:
+    sys.path.insert(0, str(DOCKER_DIR))
+
+
+def _ensure_stubs() -> None:
+    if "aiohttp" in sys.modules:
+        return
+    aio = types.ModuleType("aiohttp")
+    aio.ClientError = Exception
+    aio.ClientSession = object
+    sys.modules["aiohttp"] = aio
+
+
+_ensure_stubs()
+
+from engine.api import CainiaoAuthError  # noqa: E402
+from engine.identity import (  # noqa: E402
+    IdentityNotice,
+    fetch_identity_code,
+    mask_id_card,
+    mask_phone,
+)
+
+
+class _FakeResp:
+    def __init__(self, payload: dict, status: int = 200, headers: dict | None = None) -> None:
+        self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.status = status
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def read(self) -> bytes:
+        return self._raw
+
+
+class _FakeSession:
+    def __init__(self, routes: list[tuple[str, _FakeResp]]) -> None:
+        self._routes = routes
+        self.calls: list[tuple[str, str]] = []
+
+    def _match(self, method: str, url: str) -> _FakeResp:
+        self.calls.append((method, url))
+        for needle, resp in self._routes:
+            if needle in url:
+                return resp
+        raise AssertionError(f"Unexpected request: {method} {url}")
+
+    def get(self, url: str, **kwargs):
+        return self._match("GET", url)
+
+    def post(self, url: str, **kwargs):
+        return self._match("POST", url)
+
+
+class IdentityTests(unittest.IsolatedAsyncioTestCase):
+    def test_masking(self) -> None:
+        self.assertEqual(mask_phone("mobile: 13812345678"), "138****5678")
+        self.assertEqual(mask_phone("139****9876"), "139****9876")
+        self.assertEqual(mask_phone("no phone"), "")
+        self.assertEqual(mask_id_card("310101199001011234"), "3************4")
+
+    async def test_taobao_and_cainiao_identity(self) -> None:
+        session = _FakeSession([
+            (
+                "getidentitymessage",
+                _FakeResp({
+                    "ret": ["SUCCESS::调用成功"],
+                    "data": {"model": {"identityCode": "889900112233"}},
+                }),
+            ),
+            (
+                "pickup.user.get",
+                _FakeResp({
+                    "ret": ["SUCCESS::调用成功"],
+                    "data": {"mobile": "13800138000"},
+                }),
+            ),
+            (
+                "nbpickup.identitycode.get",
+                _FakeResp({
+                    "ret": ["SUCCESS::调用成功"],
+                    "data": {"identityCode": "776655443322", "expireTime": 600},
+                }),
+            ),
+        ])
+        cookie = "unb=12345; _m_h5_tk=abcdef_1700000000; _m_h5_tk_enc=xyz"
+        tb = await fetch_identity_code(session, "taobao", {"cookie": cookie}, mode="taobao")
+        self.assertEqual(tb["platform"], "taobao")
+        self.assertEqual(tb["code"], "889900112233")
+        self.assertEqual(tb["seconds"], 180)
+        self.assertEqual(tb["phone"], "138****8000")
+
+        cn = await fetch_identity_code(session, "taobao", {"cookie": cookie}, mode="cainiao")
+        self.assertEqual(cn["platform"], "cainiao")
+        self.assertEqual(cn["code"], "776655443322")
+        self.assertEqual(cn["seconds"], 600)
+        self.assertEqual(cn["phone"], "138****8000")
+
+    async def test_pdd_identity_success_and_unbound(self) -> None:
+        session = _FakeSession([
+            ("pre/check", _FakeResp({"result": {"has_binding_express_mobile": True}})),
+            (
+                "generate_identification_code",
+                _FakeResp({
+                    "result": {
+                        "identification_code": "PDD99887766",
+                        "expire_mills": 600000,
+                        "mobile_info": {"mobile": "13911112222"},
+                    }
+                }),
+            ),
+        ])
+        cookie = "pdd_user_id=98765; PDDAccessToken=tok123"
+        out = await fetch_identity_code(session, "pdd", {"cookie": cookie})
+        self.assertEqual(out["platform"], "pdd")
+        self.assertEqual(out["code"], "PDD99887766")
+        self.assertEqual(out["seconds"], 600)
+        self.assertEqual(out["phone"], "139****2222")
+
+        unbound = _FakeSession([
+            ("pre/check", _FakeResp({"result": {"has_binding_express_mobile": False}})),
+        ])
+        with self.assertRaises(IdentityNotice):
+            await fetch_identity_code(unbound, "pdd", {"cookie": cookie})
+
+    async def test_jd_identity_success_and_expired(self) -> None:
+        session = _FakeSession([
+            (
+                "generateIdentityCode",
+                _FakeResp({
+                    "data": {
+                        "identityCode": "JD1122334455",
+                        "expirationTime": 1200,
+                        "phone": "18600009999",
+                    }
+                }),
+            ),
+        ])
+        out = await fetch_identity_code(session, "jd", {"cookie": "pt_pin=alice; pt_key=k1"})
+        self.assertEqual(out["platform"], "jd")
+        self.assertEqual(out["code"], "JD1122334455")
+        self.assertEqual(out["seconds"], 1200)
+        self.assertEqual(out["phone"], "186****9999")
+
+        expired = _FakeSession([
+            ("generateIdentityCode", _FakeResp({"error_response": {"zh_desc": "用户未登录"}})),
+        ])
+        with self.assertRaises(CainiaoAuthError):
+            await fetch_identity_code(expired, "jd", {"cookie": "pt_pin=alice; pt_key=k1"})
+
+
+if __name__ == "__main__":
+    unittest.main()

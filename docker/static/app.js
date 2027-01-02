@@ -13,6 +13,10 @@ const opt=(v,t,s)=>'<option value="'+esc(v)+'" '+(v===s?'selected':'')+'>'+esc(t
 let data={accounts:[],busy:[]},page='list',group='all',hiding=false,filter='',view=null,selected=null,version=0;
 let token='',poll,timer,flowGeneration=0,followed=false;
 let listRevision=0,loadingList=false;
+const C128W='212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232'.split(' ');
+const idTabs=[{key:'taobao',label:'淘宝',sites:['taobao','cainiao'],empty:'尚未添加淘宝或菜鸟账号'},{key:'pdd',label:'拼多多',sites:['pdd'],empty:'尚未添加拼多多账号'},{key:'jd',label:'京东',sites:['jd'],empty:'尚未添加京东账号'}];
+let idTab='taobao',idAccount={},idMode={},idCache={},idTicker=null;
+function stopIdentityTicker(){clearInterval(idTicker);idTicker=null}
 const modal=$('#modal'),content=$('#content');
 let expiryTimer,expiresAt=0,lastActivity=0;
 const idleMinutes=()=>Number($('#idle').value==='custom'?$('#idleMinutes').value:$('#idle').value);
@@ -46,8 +50,9 @@ function lock(){
  clearTimeout(expiryTimer);expiresAt=0;
  $('#idle').value='60';$('#idleMinutes').value='';idleHelp();
  $('#main').hidden=true;$('#gate').hidden=false;$('#password').value='';$('#password').focus();
+ stopIdentityTicker();idCache={};idAccount={};idMode={};
  view?.dispose();view=null;data={accounts:[],busy:[]};selected=null;filter='';group='all';hiding=false;
- for(const id of ['map','list','totals','accounts','account','alert','meta'])$('#'+id).replaceChildren();
+ for(const id of ['map','list','totals','accounts','identity','account','alert','meta'])$('#'+id).replaceChildren();
  $('#search').value='';followed=false;$('#accessHelp').open=false;
  $('.filters').classList.remove('expanded');$('#moreFilters').textContent='筛选';$('#moreFilters').setAttribute('aria-expanded','false');
  $('#password').type='password';const reveal=$('[data-reveal=password]');reveal.textContent='显示';reveal.setAttribute('aria-pressed','false');
@@ -252,7 +257,7 @@ function rows(scope){
   .sort((a,b)=>Object.keys(groups).indexOf(a.g)-Object.keys(groups).indexOf(b.g)||b.t-a.t)
 }
 function render(){
- const accounts=page==='accounts',map=page==='map';
+ const accounts=page==='accounts',map=page==='map',identity=page==='identity';
  versionLabel(accounts);
  const all=data.accounts,available=accounts?all:visibleAccounts();
  if(!available.some(a=>a.id===filter))filter='';
@@ -262,23 +267,23 @@ function render(){
  $('#display').title=custom?'已按所选平台和状态显示':'选择显示的平台和状态';
  retention.hidden=hiding||muted.groups.includes('done');
  for(const b of document.querySelectorAll('[data-page]'))b.classList.toggle('active',page===b.dataset.page);
- $('#headline').textContent=accounts?'账号管理':map?'物流地图':hiding?'已隐藏包裹':followed?'已关注包裹':'我的包裹';
+ $('#headline').textContent=accounts?'账号管理':identity?'身份码':map?'物流地图':hiding?'已隐藏包裹':followed?'已关注包裹':'我的包裹';
  const scope=available.filter(a=>accounts||!filter||a.id===filter);
  $('.actions').classList.toggle('manage',accounts);
  $('#moreFilters').classList.toggle('active',!!(filter||followed||hiding||(!retention.hidden&&retention.value!=='14')));
  const busy=scope.filter(a=>data.busy.includes(a.id)).length;
  const recent=date(Math.max(0,...scope.map(a=>a.last||0)));
  const summary=scope.length===1?(filter&&!accounts?scope[0].name:scope[0].enabled?'每 '+data.interval+' 分钟同步':'自动同步已暂停'):scope.length+' 个账号';
- $('#meta').textContent=all.length?summary+' · '+(busy?'正在同步 '+busy+' 个账号':recent?'最近同步 '+recent:'暂无同步记录'):'支持菜鸟、淘宝、京东、拼多多、抖音商城、丰巢和小米快递';
- $('#dashboard').hidden=accounts;$('#accounts').hidden=!accounts;
+ $('#meta').textContent=identity?'到驿站取件时出示条形码 · 仅保存在内存，到期自动刷新':(all.length?summary+' · '+(busy?'正在同步 '+busy+' 个账号':recent?'最近同步 '+recent:'暂无同步记录'):'支持菜鸟、淘宝、京东、拼多多、抖音商城、丰巢和小米快递');
+ $('#dashboard').hidden=accounts||identity;$('#accounts').hidden=!accounts;$('#identity').hidden=!identity;
  $('#ha').hidden=!accounts;$('#shortcuts').hidden=!accounts;
- $('#refresh').hidden=!all.length;
+ $('#refresh').hidden=!all.length||identity;
  $('#refresh').textContent=busy?'同步中…':filter&&!accounts?'刷新当前账号':'刷新全部';
  $('#refresh').disabled=busy>0||((accounts||!filter)&&data.busy.length>0);
  $('#add').textContent='＋ 添加账号';
  $('#account').innerHTML=opt('',custom&&muted.sites.length?'所选平台':'全部账号',filter)+available.map(a=>opt(a.id,a.name,filter)).join('');
  const bad=scope.filter(a=>a.state!=='ok');
- $('#alert').hidden=accounts||!bad.length;
+ $('#alert').hidden=accounts||identity||!bad.length;
  $('#alert').textContent=bad.length>1?bad.length+' 个账号需要处理，当前保留上次记录　查看账号 →':bad.map(a=>a.name+' · '+(states[a.state]||'需检查')).join('')+'　查看账号 →';
  $('#alert').onclick=()=>nav('accounts');
  const hiddenCount=(filter?scope:all).reduce((n,a)=>n+a.rows.filter(p=>a.hidden?.includes(p.parcel_id)).length,0);
@@ -288,7 +293,9 @@ function render(){
  $('#followed').textContent=(followed?'★':'☆')+' 只看关注';$('#followed').setAttribute('aria-pressed',String(followed));
  view?.dispose();view=null;version++;
  $('#map').replaceChildren();$('#list').replaceChildren();$('#accounts').replaceChildren();
+ if(!identity){stopIdentityTicker();$('#identity').replaceChildren()}
  if(accounts){renderAccounts();return}
+ if(identity){renderIdentity();return}
  const list=rows(scope);
  const counts={all:list.length};
  for(const p of list)counts[p.g]=(counts[p.g]||0)+1;
@@ -504,6 +511,104 @@ function versions(){
  daily.onchange=()=>submit('auto_version',{enabled:daily.checked})
 }
 $('#versionFoot').onclick=$('#versions').onclick=versions;
+function barcodeSvg(text){
+ if(!text||!/^[ -~]+$/.test(text))return '';
+ const codes=[104,...[...text].map(c=>c.charCodeAt(0)-32)];
+ codes.push(codes.reduce((s,c,i)=>s+c*Math.max(1,i),0)%103);
+ const widths=[...(codes.map(c=>C128W[c]).join('')+'2331112')].map(Number);
+ const quiet=10,h=88;let x=quiet,bars='';
+ for(let i=0;i<widths.length;i++){
+  const w=widths[i];
+  if(i%2===0)bars+='<rect x="'+x+'" y="8" width="'+w+'" height="'+h+'"/>';
+  x+=w
+ }
+ return '<svg class="id-barcode" viewBox="0 0 '+(x+quiet)+' '+(h+16)+'" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges" role="img" aria-label="取件身份码条形码"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">'+bars+'</g></svg>'
+}
+function formatCountdown(ms){
+ const sec=Math.max(0,Math.ceil(ms/1000));
+ const m=String(Math.floor(sec/60)).padStart(2,'0'),s=String(sec%60).padStart(2,'0');
+ return m+':'+s
+}
+async function loadIdentity(acc,mode,force=false){
+ const ck=acc.id+':'+mode;
+ const cur=idCache[ck];
+ if(cur?.loading)return;
+ if(!force&&cur?.code&&cur.until&&Date.now()<cur.until)return;
+ idCache[ck]={...(cur||{}),loading:true,error:''};
+ if(page==='identity')renderIdentity();
+ try{
+  const res=await api('identity',{id:acc.id,mode});
+  const ttl=Math.max(30,Number(res.seconds||180));
+  idCache[ck]={loading:false,error:'',code:res.code||'',phone:res.phone||'',use:res.use||'',platform:res.platform||mode,until:Date.now()+Math.max(15000,ttl*1000-5000)};
+ }catch(e){
+  idCache[ck]={loading:false,error:e.message||'获取身份码失败，请稍后重试。',code:'',phone:'',use:'',until:0};
+ }
+ if(page==='identity')renderIdentity();
+}
+function renderIdentity(){
+ stopIdentityTicker();
+ const box=$('#identity');
+ const tab=idTabs.find(t=>t.key===idTab)||idTabs[0];
+ const matches=data.accounts.filter(a=>tab.sites.includes(a.site));
+ const tabBar='<div class="id-tabs" role="tablist">'+idTabs.map(t=>{
+  const count=data.accounts.filter(a=>t.sites.includes(a.site)).length;
+  return '<button role="tab" aria-selected="'+(t.key===tab.key)+'" class="id-tab '+(t.key===tab.key?'active':'')+'" data-id-tab="'+t.key+'">'+esc(t.label)+(count?'':' <small>未添加</small>')+'</button>'
+ }).join('')+'</div>';
+ if(!matches.length){
+  box.innerHTML=tabBar+'<section class="empty id-empty"><h2>'+esc(tab.empty)+'</h2><p>添加并登录'+esc(tab.label)+'账号后，即可在这里直接出示取件身份码。</p><button class="primary" id="idAddAcc">添加'+esc(tab.label)+'账号</button></section>';
+  for(const b of box.querySelectorAll('[data-id-tab]'))b.onclick=()=>{idTab=b.dataset.idTab;renderIdentity()};
+  $('#idAddAcc').onclick=()=>add(null,{site:tab.key,name:'我的'+tab.label,method:modes[tab.key][0]});
+  return
+ }
+ const acc=matches.find(a=>a.id===idAccount[tab.key])||matches[0];
+ idAccount[tab.key]=acc.id;
+ const mode=tab.key==='taobao'?(idMode[acc.id]||(acc.site==='cainiao'?'cainiao':'taobao')):tab.key;
+ idMode[acc.id]=mode;
+ const ck=acc.id+':'+mode;
+ const entry=idCache[ck];
+ const expired=entry?.code&&entry.until&&Date.now()>=entry.until;
+ if(!entry||expired){
+  box.innerHTML=tabBar+'<article class="id-card"><div class="id-stage id-loading">正在向'+esc(tab.label)+'获取身份码…</div></article>';
+  for(const b of box.querySelectorAll('[data-id-tab]'))b.onclick=()=>{idTab=b.dataset.idTab;renderIdentity()};
+  loadIdentity(acc,mode,true);
+  return
+ }
+ const head='<div class="id-head"><div class="line"><span class="site '+acc.site+'">'+esc(sites[acc.site])+'</span>'+
+  (matches.length>1?'<select id="idAccSel" aria-label="选择账号">'+matches.map(a=>opt(a.id,a.name,acc.id)).join('')+'</select>':'<h2>'+esc(acc.name)+'</h2>')+'</div>'+
+  (tab.key==='taobao'?'<div class="id-mode"><button class="'+(mode==='taobao'?'active':'')+'" data-id-mode="taobao">淘宝码</button><button class="'+(mode==='cainiao'?'active':'')+'" data-id-mode="cainiao">菜鸟码</button></div>':'')+'</div>';
+ let body='';
+ if(entry.loading){
+  body='<div class="id-stage id-loading">正在获取最新身份码…</div>';
+ }else if(entry.error){
+  body='<div class="id-stage id-error"><p class="warn">'+esc(entry.error)+'</p><div class="btns"><button class="primary" id="idRetry">重试</button><button id="idGoAcc">查看账号管理</button></div></div>';
+ }else if(entry.code){
+  const spaced=entry.code.replace(/(.{4})(?=.)/g,'$1 ');
+  const rem=Math.max(0,(entry.until||0)-Date.now());
+  body='<div class="id-stage">'+barcodeSvg(entry.code)+'<div class="id-digits" id="idDigits">'+esc(spaced)+'</div></div>'+
+   '<div class="id-meta">'+(entry.phone?'<span>绑定手机 <b>'+esc(entry.phone)+'</b></span>':'')+
+   '<span>'+esc(entry.use)+'</span><span class="id-ttl">有效期 <b id="idCountdown">'+formatCountdown(rem)+'</b> 后自动刷新</span></div>'+
+   '<div class="btns id-actions"><button class="primary" id="idRefresh">立即刷新</button><button class="soft" id="idCopy">复制数字码</button></div>';
+ }else{
+  body='<div class="id-stage id-error"><p>暂未获取到身份码。</p><button class="primary" id="idRetry">重新获取</button></div>';
+ }
+ box.innerHTML=tabBar+'<article class="id-card">'+head+body+'</article>';
+ for(const b of box.querySelectorAll('[data-id-tab]'))b.onclick=()=>{idTab=b.dataset.idTab;renderIdentity()};
+ const sel=$('#idAccSel');if(sel)sel.onchange=e=>{idAccount[tab.key]=e.target.value;renderIdentity()};
+ for(const b of box.querySelectorAll('[data-id-mode]'))b.onclick=()=>{idMode[acc.id]=b.dataset.idMode;renderIdentity()};
+ const retry=$('#idRetry');if(retry)retry.onclick=()=>loadIdentity(acc,mode,true);
+ const goAcc=$('#idGoAcc');if(goAcc)goAcc.onclick=()=>nav('accounts');
+ const ref=$('#idRefresh');if(ref)ref.onclick=()=>loadIdentity(acc,mode,true);
+ const cp=$('#idCopy');if(cp)cp.onclick=()=>copyText(entry.code,$('#idDigits'));
+ if(entry.code&&entry.until){
+  idTicker=setInterval(()=>{
+   if(page!=='identity'||$('#main').hidden){stopIdentityTicker();return}
+   const left=entry.until-Date.now();
+   const el=$('#idCountdown');
+   if(left<=0){stopIdentityTicker();loadIdentity(acc,mode,true);return}
+   if(el)el.textContent=formatCountdown(left)
+  },1000)
+ }
+}
 function renderAccounts(){
  if(!data.accounts.length)return empty($('#accounts'),true);
  for(const a of data.accounts){

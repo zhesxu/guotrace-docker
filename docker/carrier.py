@@ -55,6 +55,8 @@ def failure(err):
         return 'network', '平台连接超时或不可用，已保留上次结果。'
     if isinstance(err, Notice):
         return 'error', str(err)
+    if type(err).__name__ == 'IdentityNotice':
+        return 'error', str(err)
     if isinstance(err, CainiaoError):
         return 'error', '平台暂未返回可识别的物流数据，稍后再试。'
     return 'error', '本次读取未完成，已保留之前的状态。'

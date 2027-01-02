@@ -18,6 +18,7 @@ from playwright.async_api import Error as BrowserError
 from engine.const import PROVIDERS
 from engine.api import (CainiaoError, CainiaoResponseError, CainiaoTokenError,
                         CainiaoRateLimitError, parse_cookie_header)
+from engine.identity import fetch_identity_code
 from carrier import failure, manual, fingerprint, http, read_account, timeline
 from workspace import Workspace, Notice
 from vault import Vault, tls
@@ -326,6 +327,20 @@ class Manager:
             return {'started':count}
         if aid not in self.accounts:
             raise Notice('找不到这个账号。')
+        if action == 'identity':
+            account = self.accounts.get(aid)
+            if account is None:
+                raise Notice('账号已移除。')
+            if account.get('state') in PAUSED:
+                raise Notice('该账号需要重新登录或验证，请先在「账号管理」处理。')
+            self.limit(('identity', user), 20, 60)
+            site = account['site']
+            creds = dict(account['creds'])
+            mode = str(data.get('mode') or '').strip()
+            name = account['name']
+            async with asyncio.timeout(20), http() as session:
+                info = await fetch_identity_code(session, site, creds, mode=mode)
+            return {**info, 'account_id': aid, 'account_name': name}
         async with self.locks[aid]:
             account = self.accounts.get(aid)
             if account is None:
