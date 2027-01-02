@@ -23,6 +23,9 @@ Docker 版沿用原裹迹 HA 集成 v0.11.15 的平台客户端、订单解析�
 | [O96u/ParcelHelper · v1.2.5 功能对照](https://github.com/O96u/ParcelHelper/tree/2e1f876d847f27d963a150589b9d13cd9704d821) | 取件统计、短信确认导入、驿站别名、手动已取、按需刷新和同步诊断的交互思路。裹迹使用 HA 的卡片、存储和自动化实现 |
 | [njpemo/MaShangQu-APP · 码上取](https://github.com/njpemo/MaShangQu-APP/blob/f24fa4bf7022865aa1b2b8829a7f5ffd5bcaf4b5/app/platform/pdd/src/main/kotlin/com/aggapp/platform/pdd/PddAdapter.kt#L243-L343) | 拼多多快递助手列表的待取状态与取件码字段。裹迹额外核对本账号的订单和运单 |
 | [O96u/ParcelHelper · PddOrderSync](https://github.com/O96u/ParcelHelper/blob/2e1f876d847f27d963a150589b9d13cd9704d821/App/PddOrderSync.swift#L338-L360) | 拼多多订单物流页中轨迹和驿站信息的字段位置 |
+| [O96u/ParcelHelper · 身份码读取](https://github.com/O96u/ParcelHelper)（GPL-3.0-only） | 拼多多身份码直连接口（`api.pinduoduo.com`、`Referer` 与 `<H5Response>` XML 响应解析）及淘宝/菜鸟 MTOP 身份码响应解析思路 |
+| [MaYIHEI/patch · express 快递取件](https://github.com/MaYIHEI/patch/tree/main/scripting/express)（MIT） | 淘宝/菜鸟、拼多多、京东身份码的读取与页面提取思路，以及抖音商城订单与物流拉取思路 |
+| [xianhe51920/handycode](https://github.com/xianhe51920/handycode)（MIT） | 拼多多身份码官方页同源代理（`/proxy/api`）请求改写与页面提取思路，以及京东身份码页面读取思路 |
 | [YUNXI-fi/Pickup-Code-Display](https://github.com/YUNXI-fi/Pickup-Code-Display/blob/034aad94559e8448644f4670408412ba7222a10d/app/server/pdd.js#L58-L80) | 从待收货订单核对取件码、避免使用历史码的思路 |
 | [ZhuoerYu/taobao-crawler](https://github.com/ZhuoerYu/taobao-crawler/tree/8845231fe4beb50b4a4732eefed751b302227a68) | 淘宝二维码生成和状态查询流程 |
 | [Halo0sama/ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant/tree/b00c1360d0c110fe962b14ae2cde519453bd4004) | 多账号数据源、订单异步加载和物流状态边界 |
