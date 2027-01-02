@@ -49,6 +49,10 @@
 
 以下是已有 HTTPS 站点的 [Nginx 转发示例](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)。先从可信内网获取裹迹的内网公有证书，核对其 SHA256 与容器日志一致，保存到代理的 `/etc/nginx/guotrace-lan.crt`。裹迹默认内网证书包含 `localhost`，这里用它做[上游证书名称校验](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ssl_name)。只配置这一条专用站点，避免与其他应用共用路径。
 
+```sh
+docker compose exec -T guotrace cat /data/local.crt > guotrace-lan.crt
+```
+
 ```nginx
 location / {
     proxy_pass https://192.168.1.20:18445;

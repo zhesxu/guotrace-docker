@@ -1,5 +1,10 @@
 # 裹迹 Docker 更新日志
 
+## Docker 版 0.4.20 · 2027-01-02
+
+- 修复拼多多身份码报错「登录未通过平台校验，请核对账号或重新登录」的问题：直连 `mobile.yangkeduo.com/proxy/api` 或 `api.pinduoduo.com` 返回 401/403/40001 时不再提前中断，而是继续回退至容器内置无头 Chromium 打开官方身份码页并捕获真实身份码，同时避免短暂 40001 误判登录过期。
+- 更新 `README.md` 接手维护说明与 `HTTPS.md` 反代证书导出步骤。
+
 ## Docker 版 0.4.19 · 2027-01-02
 
 - 修复拼多多身份码直连接口失败或被风控拦截的问题：优先调用 `api.pinduoduo.com` 官方直连接口（兼容 JSON 与 H5Response XML 返回），失败时依次回退至 `mobile.yangkeduo.com/proxy/api` 与容器内置无头 Chromium（打开官方身份码页并注入同源代理转发，拦截 `generate_identification_code` 响应并支持 DOM 兜底与未绑定手机号/登录过期/安全验证识别）。

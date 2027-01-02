@@ -201,7 +201,7 @@ def _render_pdd_identity(uid: str, access_token: str, cookies: dict[str, str]) -
         ) as proc:
             payload = json.dumps(options).encode("utf-8")
             try:
-                output, _ = proc.communicate(input=payload, timeout=30)
+                output, _ = proc.communicate(input=payload, timeout=35)
                 if proc.returncode == 0 and len(output) <= 1024 * 1024:
                     return _mapping(json.loads(output))
             except subprocess.TimeoutExpired:
@@ -341,27 +341,11 @@ async def fetch_pdd_identity(
         raise CainiaoAuthError("拼多多登录信息不完整，请重新登录")
 
     direct_err: CainiaoError | None = None
+    auth_err: CainiaoAuthError | None = None
 
-    # Layer 1: Direct api.pinduoduo.com endpoint (same host & Referer used by ParcelHelper/mdkd).
-    try:
-        data = await _pdd_post(
-            session,
-            "express_trackbox/generate_identification_code",
-            uid,
-            token,
-            cookie,
-            {"entry_source": "APP"},
-            use_api_host=True,
-        )
-        built = _build_pdd_result(_mapping(data.get("result")) or data)
-        if built:
-            return built
-    except CainiaoAuthError:
-        raise
-    except CainiaoError as err:
-        direct_err = err
-
-    # Layer 2: Same-origin mobile.yangkeduo.com/proxy/api endpoint + mobile binding pre-check.
+    # Layer 1: Same-origin mobile.yangkeduo.com/proxy/api endpoint + mobile binding pre-check.
+    # Direct API calls without browser risk signatures frequently return 401/403/40001;
+    # record auth errors instead of failing early so Layer 2 and headless Chromium can run.
     if uid:
         try:
             pre = await _pdd_post(
@@ -376,8 +360,10 @@ async def fetch_pdd_identity(
             pre_res = _mapping(pre.get("result")) or pre
             if pre_res.get("has_binding_express_mobile") is False:
                 raise IdentityNotice("拼多多需先绑定收快递的手机号，才有身份码。")
-        except (CainiaoAuthError, IdentityNotice):
+        except IdentityNotice:
             raise
+        except CainiaoAuthError as err:
+            auth_err = err
         except CainiaoError:
             pass
 
@@ -397,10 +383,29 @@ async def fetch_pdd_identity(
             result = _mapping(data.get("result")) or data
             hint = str(result.get("error_msg") or data.get("error_msg") or "").strip()
             direct_err = IdentityNotice(hint or "拼多多暂未返回身份码，可能触发临时风控，请稍后再试。")
-        except CainiaoAuthError:
-            raise
+        except CainiaoAuthError as err:
+            auth_err = err
         except CainiaoError as err:
             direct_err = err
+
+    # Layer 2: Direct api.pinduoduo.com endpoint (works for App-issued PDDAccessToken).
+    try:
+        data = await _pdd_post(
+            session,
+            "express_trackbox/generate_identification_code",
+            uid,
+            token,
+            cookie,
+            {"entry_source": "APP"},
+            use_api_host=True,
+        )
+        built = _build_pdd_result(_mapping(data.get("result")) or data)
+        if built:
+            return built
+    except CainiaoAuthError as err:
+        auth_err = auth_err or err
+    except CainiaoError as err:
+        direct_err = direct_err or err
 
     # Layer 3: Isolated headless Chromium opening the official /mdkd/package?tab=ID_CODE page.
     rendered = await asyncio.to_thread(_render_pdd_identity, uid, token, cookies)
@@ -411,6 +416,7 @@ async def fetch_pdd_identity(
                 "identification_code": rendered.get("code"),
                 "expire_mills": rendered.get("expire_mills"),
                 "mobile_info": rendered.get("mobile_info"),
+                "mobile_info_desc": rendered.get("mobile_info_desc"),
             },
             phone_override=str(rendered.get("phone") or ""),
         )
@@ -422,7 +428,7 @@ async def fetch_pdd_identity(
         raise CainiaoAuthError("拼多多登录已过期，请重新登录")
     if state == "check":
         raise CainiaoVerificationRequired("拼多多要求安全验证，请先在官方页面完成验证后再试。")
-    raise direct_err or CainiaoConnectionError("拼多多身份码暂时不可用，请稍后再试。")
+    raise direct_err or auth_err or CainiaoConnectionError("拼多多身份码暂时不可用，请稍后再试。")
 
 
 async def fetch_jd_identity(session: ClientSession, cookie: str) -> dict[str, Any]:

@@ -163,14 +163,15 @@ class _IdentityEvents:
             if not isinstance(payload, dict):
                 continue
             err_code = str(payload.get("error_code") or "").strip()
-            if err_code in ("40001", "40002", "43001"):
-                return {"state": "login"}
             if err_code == "54001":
                 return {"state": "check"}
             result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
             if kind == "pre":
                 if result.get("has_binding_express_mobile") is False:
                     return {"state": "bind_phone"}
+                continue
+            if err_code in ("40001", "40002", "43001"):
+                self.auth_error = True
                 continue
             code = str(result.get("identification_code") or "").strip()
             if code:
@@ -179,6 +180,7 @@ class _IdentityEvents:
                     "code": code,
                     "expire_mills": result.get("expire_mills") or 600000,
                     "mobile_info": result.get("mobile_info"),
+                    "mobile_info_desc": result.get("mobile_info_desc"),
                 }
         return None
 
@@ -189,6 +191,7 @@ def read_identity(page, options):
     token = str(options.get("token") or "")
     raw_cookies = options.get("cookies") if isinstance(options.get("cookies"), dict) else {}
     events = _IdentityEvents()
+    events.auth_error = False
     page.deadline = time.monotonic() + 28
     page.on_event = events.event
     page.attach()
@@ -211,6 +214,7 @@ def read_identity(page, options):
     page.command("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
     page.command("Page.navigate", url=_ID_URL)
     login_hits = 0
+    auth_hits = 0
     try:
         while time.monotonic() < page.deadline - 2:
             time.sleep(0.3)
@@ -239,9 +243,15 @@ def read_identity(page, options):
                     "expire_mills": 600000,
                     "phone": str(status.get("phone") or ""),
                 }
+            if events.auth_error:
+                auth_hits += 1
+                if auth_hits >= 6:
+                    return {"state": "login"}
         captured = events.drain(page)
         if captured:
             return captured
+        if events.auth_error:
+            return {"state": "login"}
     except (TimeoutError, ValueError, RuntimeError, OSError, KeyError):
         pass
     return {"state": "unavailable"}

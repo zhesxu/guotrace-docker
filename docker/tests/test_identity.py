@@ -148,7 +148,10 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         )
         resp = _FakeResp({})
         resp._raw = raw_xml
-        session = _FakeSession([("api.pinduoduo.com", resp)])
+        session = _FakeSession([
+            ("mobile.yangkeduo.com", _FakeResp({}, status=424)),
+            ("api.pinduoduo.com", resp),
+        ])
         out = await fetch_identity_code(session, "pdd", {"cookie": "pdd_user_id=1; PDDAccessToken=t1"})
         self.assertEqual(out["code"], "PDD_XML_7788")
         self.assertEqual(out["seconds"], 300)
@@ -190,6 +193,28 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         with patch("engine.identity._render_pdd_identity", return_value={"state": "check"}):
             with self.assertRaises(CainiaoVerificationRequired):
                 await fetch_identity_code(blocked, "pdd", {"cookie": cookie})
+
+        # Direct APIs returning 401/403 or 40001 must still fall through to headless Chromium.
+        direct_auth_rejected = _FakeSession([
+            ("pre/check", _FakeResp({"error_code": 40001})),
+            ("generate_identification_code", _FakeResp({"error_code": 40001}, status=401)),
+        ])
+        with patch(
+            "engine.identity._render_pdd_identity",
+            return_value={
+                "state": "ok",
+                "code": "PDD_BROWSER_FALLBACK",
+                "expire_mills": 600000,
+                "mobile_info_desc": "136****1234",
+            },
+        ):
+            out = await fetch_identity_code(direct_auth_rejected, "pdd", {"cookie": cookie})
+        self.assertEqual(out["code"], "PDD_BROWSER_FALLBACK")
+        self.assertEqual(out["phone"], "136****1234")
+
+        with patch("engine.identity._render_pdd_identity", return_value={"state": "unavailable"}):
+            with self.assertRaises(CainiaoAuthError):
+                await fetch_identity_code(direct_auth_rejected, "pdd", {"cookie": cookie})
 
     async def test_jd_identity_success_and_expired(self) -> None:
         session = _FakeSession([
