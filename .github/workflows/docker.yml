@@ -135,3 +135,41 @@ jobs:
           python3 tools/release_notes.py "$version" > "$RUNNER_TEMP/notes.md"
           gh release create "v$version" "${files[@]}" assets/SHA256SUMS --target "$GITHUB_SHA" --title "裹迹 Docker v$version" --notes-file "$RUNNER_TEMP/notes.md" --latest
           git push origin HEAD:refs/heads/stable
+
+  ghcr:
+    name: Publish multi-arch image to GHCR
+    needs: [bridge, image]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Push amd64/arm64 manifest to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version custom_components/guotrace_bridge/manifest.json)
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/$repo"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker image load -i "assets/guotrace-$arch.tar.gz"
+            docker image tag "guotrace-release:$version-$arch" "$image:v$version-$arch"
+            docker push "$image:v$version-$arch"
+          done
+          docker buildx imagetools create \
+            -t "$image:latest" \
+            -t "$image:$version" \
+            -t "$image:v$version" \
+            "$image:v$version-amd64" \
+            "$image:v$version-arm64"

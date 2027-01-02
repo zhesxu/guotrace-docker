@@ -19,6 +19,7 @@ services:
       ADMIN_SHA256: ${ADMIN_SHA256:?Run python setup_local.py first}
       INTERVAL: ${INTERVAL:-30}
       WEB_ORIGIN: "${WEB_ORIGIN:-}"
+      COOKIE_PUSH_TOKEN: "${COOKIE_PUSH_TOKEN:-}"
     volumes:
       - guotrace_private:/data
     shm_size: 384m
