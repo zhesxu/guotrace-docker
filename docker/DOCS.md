@@ -20,7 +20,7 @@
 https://github.com/zhesxu/guotrace-docker
 ```
 
-刷新商店，搜索 **裹迹 Docker · 独立仓库**，或[直接打开应用](https://my.home-assistant.io/redirect/supervisor_app/?app=94242326_guotrace)，确认来源后点击安装。若看不到实验应用，检查个人资料的高级模式和商店筛选条件。请使用上面的完整仓库地址，勿附加分支名或子目录。
+刷新商店，搜索 **裹迹 Docker · 独立仓库**，或[直接打开应用](https://my.home-assistant.io/redirect/supervisor_app/?app=89b9b860_guotrace)，确认来源后点击安装。若看不到实验应用，检查个人资料的高级模式和商店筛选条件。请使用上面的完整仓库地址，勿附加分支名或子目录。
 
 ## 2. 配置后启动
 

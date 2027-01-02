@@ -114,7 +114,7 @@ docker compose up -d --no-build --pull never --no-deps --force-recreate --wait g
 | `homeassistant-guotrace#docker`（旧分支，0.4.1） | 同样需要换仓。只添加独立仓库不会替换已安装的旧应用。 |
 | `guotrace-docker`（独立仓库） | 在应用商店检查更新，备份后从原应用详情更新。若商店仍读不到新版，检查 HA 的 Supervisor 日志中是否有仓库刷新或网络错误。无需重装。 |
 
-[添加独立仓库](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fzhesxu%2Fguotrace-docker) · [打开独立仓库的应用](https://my.home-assistant.io/redirect/supervisor_app/?app=94242326_guotrace)
+[添加独立仓库](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fzhesxu%2Fguotrace-docker) · [打开独立仓库的应用](https://my.home-assistant.io/redirect/supervisor_app/?app=89b9b860_guotrace)
 
 直达链接适用于按上面标准地址添加的仓库。打不开时，在应用商店搜索「裹迹 Docker · 独立仓库」。从 0.4.12 起显示这个名称，已有独立仓库安装可原地更新。刷新裹迹网页、检查版本或更新 HACS 连接器都不会给旧应用更换仓库。
 
