@@ -334,7 +334,7 @@ async def check():
                 await expect(release).to_contain_text('应用商店')
                 await expect(release).not_to_contain_text('NAS')
                 app = release.locator('a[href*="supervisor_app"]')
-                await expect(app).to_have_attribute('href','https://my.home-assistant.io/redirect/supervisor_app/?app=94242326_guotrace')
+                await expect(app).to_have_attribute('href','https://my.home-assistant.io/redirect/supervisor_app/?app=89b9b860_guotrace')
                 await expect(app).to_have_attribute('rel','noopener noreferrer')
                 await expect(release.locator('a[href$="UPDATING.md#haos-应用"]')).to_have_count(1)
                 assert await app.evaluate("a => a.getBoundingClientRect().height >= 44")
