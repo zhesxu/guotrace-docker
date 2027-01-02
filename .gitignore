@@ -1,0 +1,15 @@
+.env
+*.key
+*.pem
+data/
+__pycache__/
+.pytest_cache/
+access*.txt
+*.pyc
+.dist/
+*.tar.gz
+*.zip
+.venv/
+*.log
+compose.override.yaml
+*.crt
