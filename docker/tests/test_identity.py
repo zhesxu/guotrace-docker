@@ -134,10 +134,62 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["phone"], "139****2222")
 
         unbound = _FakeSession([
+            ("api.pinduoduo.com", _FakeResp({}, status=424)),
             ("pre/check", _FakeResp({"result": {"has_binding_express_mobile": False}})),
         ])
         with self.assertRaises(IdentityNotice):
             await fetch_identity_code(unbound, "pdd", {"cookie": cookie})
+
+    async def test_pdd_identity_xml_wrapper(self) -> None:
+        raw_xml = (
+            b"<H5Response><RESULT>"
+            b'{"identification_code":"PDD_XML_7788","expire_mills":300000,"mobile_info_desc":"137****6655"}'
+            b"</RESULT></H5Response>"
+        )
+        resp = _FakeResp({})
+        resp._raw = raw_xml
+        session = _FakeSession([("api.pinduoduo.com", resp)])
+        out = await fetch_identity_code(session, "pdd", {"cookie": "pdd_user_id=1; PDDAccessToken=t1"})
+        self.assertEqual(out["code"], "PDD_XML_7788")
+        self.assertEqual(out["seconds"], 300)
+        self.assertEqual(out["phone"], "137****6655")
+
+    async def test_pdd_identity_browser_fallback(self) -> None:
+        from unittest.mock import patch
+        from engine.api import CainiaoVerificationRequired
+
+        blocked = _FakeSession([
+            ("pre/check", _FakeResp({}, status=424)),
+            ("generate_identification_code", _FakeResp({}, status=424)),
+        ])
+        cookie = "pdd_user_id=98765; PDDAccessToken=tok123"
+
+        with patch(
+            "engine.identity._render_pdd_identity",
+            return_value={
+                "state": "ok",
+                "code": "PDD_WEB_123456",
+                "expire_mills": 600000,
+                "mobile_info": {"mobile": "13800138000"},
+            },
+        ):
+            out = await fetch_identity_code(blocked, "pdd", {"cookie": cookie})
+        self.assertEqual(out["platform"], "pdd")
+        self.assertEqual(out["code"], "PDD_WEB_123456")
+        self.assertEqual(out["seconds"], 600)
+        self.assertEqual(out["phone"], "138****8000")
+
+        with patch("engine.identity._render_pdd_identity", return_value={"state": "bind_phone"}):
+            with self.assertRaises(IdentityNotice):
+                await fetch_identity_code(blocked, "pdd", {"cookie": cookie})
+
+        with patch("engine.identity._render_pdd_identity", return_value={"state": "login"}):
+            with self.assertRaises(CainiaoAuthError):
+                await fetch_identity_code(blocked, "pdd", {"cookie": cookie})
+
+        with patch("engine.identity._render_pdd_identity", return_value={"state": "check"}):
+            with self.assertRaises(CainiaoVerificationRequired):
+                await fetch_identity_code(blocked, "pdd", {"cookie": cookie})
 
     async def test_jd_identity_success_and_expired(self) -> None:
         session = _FakeSession([

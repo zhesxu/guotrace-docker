@@ -5,8 +5,14 @@ Identity codes, phone numbers, and real-name details are never logged or persist
 
 from __future__ import annotations
 
+import asyncio
+from html import unescape
 import json
+import os
+from pathlib import Path
 import re
+import subprocess
+import sys
 from typing import Any
 
 from aiohttp import ClientError, ClientSession
@@ -18,6 +24,7 @@ from .api import (
     CainiaoError,
     CainiaoRateLimitError,
     CainiaoResponseError,
+    CainiaoVerificationRequired,
     parse_cookie_header,
 )
 from .const import DEFAULT_USER_AGENT
@@ -59,6 +66,15 @@ def mask_id_card(value: str) -> str:
 
 
 def _mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
     return value if isinstance(value, dict) else {}
 
 
@@ -152,6 +168,88 @@ async def fetch_taobao_identity(
     }
 
 
+def _render_pdd_identity(uid: str, access_token: str, cookies: dict[str, str]) -> dict[str, Any]:
+    """Run the isolated headless Chromium worker to read the official PDD identity-code page."""
+    if not sys.platform.startswith("linux"):
+        return {"state": "unsupported"}
+    try:
+        if not Path("/usr/bin/python3").is_file() or not Path("/usr/bin/chromium").is_file():
+            return {"state": "unsupported"}
+        privileges: dict[str, Any] = {}
+        if os.geteuid() == 0:
+            import pwd
+            account = pwd.getpwnam("nobody")
+            privileges = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+        worker = "\n".join(
+            Path(__file__).with_name(name).read_text(encoding="utf-8")
+            for name in ("browser.py", "pdd_render.py")
+        ) + "\nrun_worker(read_identity)\n"
+        options = {
+            "uid": uid,
+            "token": access_token,
+            "cookies": cookies,
+            "ua": _MOBILE_UA,
+        }
+        with subprocess.Popen(
+            ["/usr/bin/python3", "-I", "-c", worker],
+            cwd="/tmp",
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            **privileges,
+        ) as proc:
+            payload = json.dumps(options).encode("utf-8")
+            try:
+                output, _ = proc.communicate(input=payload, timeout=30)
+                if proc.returncode == 0 and len(output) <= 1024 * 1024:
+                    return _mapping(json.loads(output))
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=4)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+    except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+        pass
+    return {"state": "unavailable"}
+
+
+def _parse_pdd_payload(raw: bytes) -> dict[str, Any]:
+    """Parse PDD JSON or XML/H5Response payloads returned by api.pinduoduo.com."""
+    text = raw.decode("utf-8", errors="replace").strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    for tag in ("RESULT", "result", "DATA", "data", "DATA_JSON", "body"):
+        match = re.search(rf"<{tag}>([\s\S]*?)</{tag}>", text, re.I)
+        if match:
+            nested = unescape(match.group(1).strip())
+            try:
+                parsed = json.loads(nested)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    extracted: dict[str, Any] = {}
+    for field in ("identification_code", "expire_mills", "mobile_info_desc", "error_code", "error_msg"):
+        match = re.search(rf"<{field}>([^<]+)</{field}>", text, re.I)
+        if match:
+            extracted[field] = unescape(match.group(1).strip())
+    if extracted:
+        return {"result": extracted}
+    plain = re.sub(r"<[^>]*>", " ", text)
+    if "登录" in plain or "验证" in plain:
+        raise CainiaoAuthError("拼多多会话失效或需要官方安全验证")
+    raise CainiaoResponseError("拼多多接口未返回有效 JSON")
+
+
 async def _pdd_post(
     session: ClientSession,
     path: str,
@@ -159,16 +257,30 @@ async def _pdd_post(
     access_token: str,
     cookie: str,
     body: dict[str, Any],
+    *,
+    use_api_host: bool = False,
 ) -> dict[str, Any]:
-    url = f"https://mobile.yangkeduo.com/proxy/api/api/{path}?pdduid={uid}"
-    headers = {
-        "User-Agent": _MOBILE_UA,
-        "Referer": "https://mobile.yangkeduo.com/orders.html",
-        "Origin": "https://mobile.yangkeduo.com",
-        "Content-Type": "application/json;charset=UTF-8",
-        "AccessToken": access_token,
-        "Cookie": cookie,
-    }
+    if use_api_host:
+        url = f"https://api.pinduoduo.com/api/{path}"
+        headers = {
+            "User-Agent": _MOBILE_UA,
+            "Referer": "https://m.pinduoduo.net/mdkd/package?pr_page_from=scheme&tab=ID_CODE",
+            "Accept": "application/json",
+            "Content-Type": "application/json;charset=UTF-8",
+            "AccessToken": access_token,
+            "Cookie": cookie,
+        }
+    else:
+        url = f"https://mobile.yangkeduo.com/proxy/api/api/{path}?pdduid={uid}"
+        headers = {
+            "User-Agent": _MOBILE_UA,
+            "Referer": "https://mobile.yangkeduo.com/orders.html",
+            "Origin": "https://mobile.yangkeduo.com",
+            "Accept": "application/json",
+            "Content-Type": "application/json;charset=UTF-8",
+            "AccessToken": access_token,
+            "Cookie": cookie,
+        }
     try:
         async with session.post(url, headers=headers, json=body, allow_redirects=False) as resp:
             raw = await resp.read()
@@ -182,65 +294,30 @@ async def _pdd_post(
         raise
     except (ClientError, TimeoutError) as err:
         raise CainiaoConnectionError("连接拼多多接口失败") from err
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
-        raise CainiaoResponseError("拼多多接口未返回有效 JSON") from err
-    if not isinstance(data, dict):
-        raise CainiaoResponseError("拼多多响应结构无效")
-    err_code = data.get("error_code")
-    if err_code in (40001, 40002, 43001):
+    data = _parse_pdd_payload(raw)
+    err_code = str(data.get("error_code") or "").strip()
+    if err_code in ("40001", "40002", "43001"):
         raise CainiaoAuthError("拼多多登录已过期，请重新登录")
-    if err_code == 54001:
-        raise CainiaoRateLimitError("拼多多触发安全校验，请稍后再试")
+    if err_code == "54001":
+        raise CainiaoVerificationRequired("拼多多要求安全验证，请在官方页面完成验证后重试")
     return data
 
 
-async def fetch_pdd_identity(session: ClientSession, cookie: str) -> dict[str, Any]:
-    """Fetch a Pinduoduo pickup identity code."""
-    cookies = parse_cookie_header(cookie)
-    uid = cookies.get("pdd_user_id") or cookies.get("pdduid") or ""
-    access_token = cookies.get("PDDAccessToken") or ""
-    if not uid or not access_token:
-        raise CainiaoAuthError("拼多多登录信息不完整，请重新登录")
-
-    try:
-        pre = await _pdd_post(
-            session,
-            "apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check",
-            uid,
-            access_token,
-            cookie,
-            {},
-        )
-        pre_res = _mapping(pre.get("result")) or pre
-        if pre_res.get("has_binding_express_mobile") is False:
-            raise IdentityNotice("拼多多需先绑定收快递的手机号，才有身份码。")
-    except (CainiaoAuthError, IdentityNotice):
-        raise
-    except CainiaoError:
-        # Pre-check is advisory; proceed to code generation if pre-check is unavailable.
-        pass
-
-    data = await _pdd_post(
-        session,
-        "express_trackbox/generate_identification_code",
-        uid,
-        access_token,
-        cookie,
-        {"entry_source": "APP"},
-    )
-    result = _mapping(data.get("result")) or data
+def _build_pdd_result(result: dict[str, Any], *, phone_override: str = "") -> dict[str, Any] | None:
     code = str(result.get("identification_code") or "").strip()
     if not code:
-        hint = str(result.get("error_msg") or data.get("error_msg") or "").strip()
-        raise IdentityNotice(hint or "拼多多暂未返回身份码，可能触发临时风控，请稍后再试。")
+        return None
     try:
         expire_ms = int(result.get("expire_mills") or 600000)
     except (TypeError, ValueError):
         expire_ms = 600000
     seconds = max(60, expire_ms // 1000)
-    phone = mask_phone(json.dumps(result.get("mobile_info") or "", ensure_ascii=False))
+    mobile_info = result.get("mobile_info")
+    phone = mask_phone(
+        phone_override
+        or str(result.get("mobile_info_desc") or "")
+        or (json.dumps(mobile_info, ensure_ascii=False) if mobile_info else "")
+    )
     return {
         "platform": "pdd",
         "code": code,
@@ -248,6 +325,104 @@ async def fetch_pdd_identity(session: ClientSession, cookie: str) -> dict[str, A
         "phone": phone,
         "use": _USE_LABELS["pdd"],
     }
+
+
+async def fetch_pdd_identity(
+    session: ClientSession,
+    cookie: str,
+    *,
+    access_token: str = "",
+) -> dict[str, Any]:
+    """Fetch a Pinduoduo pickup identity code via direct APIs, falling back to headless Chromium."""
+    cookies = parse_cookie_header(cookie)
+    uid = cookies.get("pdd_user_id") or cookies.get("pdduid") or ""
+    token = str(access_token or "").strip() or cookies.get("PDDAccessToken") or ""
+    if not token:
+        raise CainiaoAuthError("拼多多登录信息不完整，请重新登录")
+
+    direct_err: CainiaoError | None = None
+
+    # Layer 1: Direct api.pinduoduo.com endpoint (same host & Referer used by ParcelHelper/mdkd).
+    try:
+        data = await _pdd_post(
+            session,
+            "express_trackbox/generate_identification_code",
+            uid,
+            token,
+            cookie,
+            {"entry_source": "APP"},
+            use_api_host=True,
+        )
+        built = _build_pdd_result(_mapping(data.get("result")) or data)
+        if built:
+            return built
+    except CainiaoAuthError:
+        raise
+    except CainiaoError as err:
+        direct_err = err
+
+    # Layer 2: Same-origin mobile.yangkeduo.com/proxy/api endpoint + mobile binding pre-check.
+    if uid:
+        try:
+            pre = await _pdd_post(
+                session,
+                "apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check",
+                uid,
+                token,
+                cookie,
+                {},
+                use_api_host=False,
+            )
+            pre_res = _mapping(pre.get("result")) or pre
+            if pre_res.get("has_binding_express_mobile") is False:
+                raise IdentityNotice("拼多多需先绑定收快递的手机号，才有身份码。")
+        except (CainiaoAuthError, IdentityNotice):
+            raise
+        except CainiaoError:
+            pass
+
+        try:
+            data = await _pdd_post(
+                session,
+                "express_trackbox/generate_identification_code",
+                uid,
+                token,
+                cookie,
+                {"entry_source": "APP"},
+                use_api_host=False,
+            )
+            built = _build_pdd_result(_mapping(data.get("result")) or data)
+            if built:
+                return built
+            result = _mapping(data.get("result")) or data
+            hint = str(result.get("error_msg") or data.get("error_msg") or "").strip()
+            direct_err = IdentityNotice(hint or "拼多多暂未返回身份码，可能触发临时风控，请稍后再试。")
+        except CainiaoAuthError:
+            raise
+        except CainiaoError as err:
+            direct_err = err
+
+    # Layer 3: Isolated headless Chromium opening the official /mdkd/package?tab=ID_CODE page.
+    rendered = await asyncio.to_thread(_render_pdd_identity, uid, token, cookies)
+    state = rendered.get("state")
+    if state == "ok":
+        built = _build_pdd_result(
+            {
+                "identification_code": rendered.get("code"),
+                "expire_mills": rendered.get("expire_mills"),
+                "mobile_info": rendered.get("mobile_info"),
+            },
+            phone_override=str(rendered.get("phone") or ""),
+        )
+        if built:
+            return built
+    if state == "bind_phone":
+        raise IdentityNotice("拼多多需先绑定收快递的手机号，才有身份码。")
+    if state == "login":
+        raise CainiaoAuthError("拼多多登录已过期，请重新登录")
+    if state == "check":
+        raise CainiaoVerificationRequired("拼多多要求安全验证，请先在官方页面完成验证后再试。")
+    raise direct_err or CainiaoConnectionError("拼多多身份码暂时不可用，请稍后再试。")
 
 
 async def fetch_jd_identity(session: ClientSession, cookie: str) -> dict[str, Any]:
@@ -332,7 +507,11 @@ async def fetch_identity_code(
         chosen = mode if mode in ("taobao", "cainiao") else site
         return await fetch_taobao_identity(session, cookie, mode=chosen)
     if site == "pdd":
-        return await fetch_pdd_identity(session, cookie)
+        return await fetch_pdd_identity(
+            session,
+            cookie,
+            access_token=str(creds.get("access_token") or ""),
+        )
     if site == "jd":
         return await fetch_jd_identity(session, cookie)
     raise IdentityNotice("当前平台暂不支持取件身份码。")

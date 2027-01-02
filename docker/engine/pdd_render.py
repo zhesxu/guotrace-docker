@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 
 
 _URL = "https://mobile.yangkeduo.com/orders.html"
+_ID_URL = "https://mobile.yangkeduo.com/mdkd/package?tab=ID_CODE"
+_ID_ALT_ORIGIN = "https://m.pinduoduo.net/mdkd/package"
 _LIST = "/proxy/api/api/aristotle/order_list_v4"
 _FIELDS = (
     "order_sn", "tracking_number", "shipping_name", "order_status_prompt", "source_type",
@@ -34,6 +36,43 @@ _FIRST_PAGE = r"""(() => {
         shipping_time:o.shippingTime,receive_time:o.receiveTime,order_time:o.orderTime,
         order_goods:(o.orderGoods||[]).map(g=>({goods_name:g.goodsName,thumb_url:g.thumbUrl,image_url:g.imageUrl}))
     }))};
+})()"""
+
+
+_ID_PROXY_SCRIPT = r"""(function(){
+  if (location.pathname.indexOf('/mdkd/') !== 0) return;
+  function own(u){
+    try {
+      var t = new URL(String(u), location.href);
+      return t.origin === 'https://api.pinduoduo.com' && t.pathname.indexOf('/api/') === 0
+        ? location.origin + '/proxy/api' + t.pathname + t.search + t.hash : u;
+    } catch (e) { return u; }
+  }
+  var xo = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(m, u){ arguments[1] = own(u); return xo.apply(this, arguments); };
+  var f = window.fetch;
+  if (f) window.fetch = function(u, i){
+    return f.call(this, u instanceof Request ? (own(u.url) === u.url ? u : new Request(own(u.url), u)) : own(u), i);
+  };
+})();"""
+
+
+_ID_PROBE = r"""(() => {
+    const href = location.href || "";
+    if (href === "about:blank") return {state:"loading"};
+    if (/\/login|passport/i.test(href)) return {state:"login"};
+    const text = document.body?.innerText || "";
+    if (/请完成验证|安全验证|滑块验证|验证后继续|账号异常/.test(text)) return {state:"check"};
+    if (/请先登录|登录后查看/.test(text)) return {state:"login"};
+    const iframes = Array.from(document.querySelectorAll("iframe"));
+    if (iframes.some(f => /^https:\/\/(login|passport)\./.test(f.src || "") && f.getBoundingClientRect().height > 100))
+        return {state:"login"};
+    if (document.querySelector(".guide-bind-phone-wrapper")) return {state:"bind_phone"};
+    const codeEl = document.querySelector(".identification-code-content-code");
+    const phoneEl = document.querySelector(".identification-code-mobile-info");
+    const code = (codeEl?.textContent || "").replace(/\s+/g, "").trim();
+    const phone = (phoneEl?.textContent || "").trim();
+    return {state: code ? "dom_ok" : "waiting", code: code, phone: phone};
 })()"""
 
 
@@ -86,6 +125,126 @@ class OrderPages:
                 or not isinstance(payload.get("orders"), list)):
             raise ValueError("missing page")
         return [_compact(row) for row in payload["orders"]]
+
+
+class _IdentityEvents:
+    """Capture generate_identification_code and mobile pre-check XHR/Fetch responses."""
+
+    def __init__(self):
+        self.inflight = {}
+        self.ready = []
+
+    def event(self, method, params):
+        req = params.get("requestId")
+        if method == "Network.responseReceived" and params.get("type") in ("XHR", "Fetch"):
+            response = params["response"]
+            url = response.get("url", "")
+            status = response.get("status")
+            if "generate_identification_code" in url and status == 200:
+                self.inflight[req] = "code"
+            elif "mobile/pre/check" in url and status == 200:
+                self.inflight[req] = "pre"
+        elif req in self.inflight and method in ("Network.loadingFailed", "Network.loadingFinished"):
+            kind = self.inflight.pop(req)
+            if method == "Network.loadingFinished":
+                self.ready.append((req, kind))
+
+    def drain(self, page):
+        while self.ready:
+            req, kind = self.ready.pop(0)
+            try:
+                msg = page.command("Network.getResponseBody", requestId=req)
+                body = msg["body"]
+                if msg.get("base64Encoded"):
+                    body = base64.b64decode(body, validate=True)
+                payload = json.loads(body)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            err_code = str(payload.get("error_code") or "").strip()
+            if err_code in ("40001", "40002", "43001"):
+                return {"state": "login"}
+            if err_code == "54001":
+                return {"state": "check"}
+            result = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+            if kind == "pre":
+                if result.get("has_binding_express_mobile") is False:
+                    return {"state": "bind_phone"}
+                continue
+            code = str(result.get("identification_code") or "").strip()
+            if code:
+                return {
+                    "state": "ok",
+                    "code": code,
+                    "expire_mills": result.get("expire_mills") or 600000,
+                    "mobile_info": result.get("mobile_info"),
+                }
+        return None
+
+
+def read_identity(page, options):
+    """Open the official PDD identity-code page and capture the generated code in memory."""
+    uid = str(options.get("uid") or "")
+    token = str(options.get("token") or "")
+    raw_cookies = options.get("cookies") if isinstance(options.get("cookies"), dict) else {}
+    events = _IdentityEvents()
+    page.deadline = time.monotonic() + 28
+    page.on_event = events.event
+    page.attach()
+    page.command("Page.enable")
+    page.command("Network.enable")
+    page.command("Page.addScriptToEvaluateOnNewDocument", source=_ID_PROXY_SCRIPT)
+    ua = options.get("ua")
+    if isinstance(ua, str) and ua:
+        page.command("Network.setUserAgentOverride", userAgent=ua)
+    cookie_map = {str(k): str(v) for k, v in raw_cookies.items() if k and v}
+    if uid:
+        cookie_map["pdd_user_id"] = uid
+    if token:
+        cookie_map["PDDAccessToken"] = token
+    cookies = []
+    for origin_url in (_URL, _ID_ALT_ORIGIN):
+        for key, value in cookie_map.items():
+            cookies.append({"name": key, "value": value, "url": origin_url, "path": "/", "secure": True})
+    page.command("Network.setCookies", cookies=cookies)
+    page.command("Emulation.setDeviceMetricsOverride", width=420, height=860, deviceScaleFactor=1, mobile=True)
+    page.command("Page.navigate", url=_ID_URL)
+    login_hits = 0
+    try:
+        while time.monotonic() < page.deadline - 2:
+            time.sleep(0.3)
+            captured = events.drain(page)
+            if captured:
+                return captured
+            status = page.view(_ID_PROBE) or {}
+            st = status.get("state")
+            if st == "login":
+                login_hits += 1
+                if login_hits >= 6:
+                    return {"state": "login"}
+                continue
+            login_hits = 0
+            if st in ("check", "bind_phone"):
+                return {"state": st}
+            if st == "dom_ok" and status.get("code"):
+                if events.inflight:
+                    continue
+                captured = events.drain(page)
+                if captured:
+                    return captured
+                return {
+                    "state": "ok",
+                    "code": str(status["code"]),
+                    "expire_mills": 600000,
+                    "phone": str(status.get("phone") or ""),
+                }
+        captured = events.drain(page)
+        if captured:
+            return captured
+    except (TimeoutError, ValueError, RuntimeError, OSError, KeyError):
+        pass
+    return {"state": "unavailable"}
 
 
 def read_site(page, options):

@@ -2,6 +2,7 @@
 
 ## Docker 版 0.4.19 · 2027-01-02
 
+- 修复拼多多身份码直连接口失败或被风控拦截的问题：优先调用 `api.pinduoduo.com` 官方直连接口（兼容 JSON 与 H5Response XML 返回），失败时依次回退至 `mobile.yangkeduo.com/proxy/api` 与容器内置无头 Chromium（打开官方身份码页并注入同源代理转发，拦截 `generate_identification_code` 响应并支持 DOM 兜底与未绑定手机号/登录过期/安全验证识别）。
 - 修复首次安装解压正式版 ZIP 后在 `guotrace-docker/` 目录下直接运行 `python3 auto_update.py --install` 因默认项目名与镜像标签不匹配而报错的问题（在 `compose.yaml` 显式声明 `name: ${COMPOSE_PROJECT_NAME:-guotrace}`）。
 - 修复 `Verify public install` 工作流中旧版升级测试基线版本为本仓库已发布的 `v0.4.16`。
 

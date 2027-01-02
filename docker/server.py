@@ -338,7 +338,7 @@ class Manager:
             creds = dict(account['creds'])
             mode = str(data.get('mode') or '').strip()
             name = account['name']
-            async with asyncio.timeout(20), http() as session:
+            async with asyncio.timeout(40), http() as session:
                 info = await fetch_identity_code(session, site, creds, mode=mode)
             return {**info, 'account_id': aid, 'account_name': name}
         async with self.locks[aid]:
