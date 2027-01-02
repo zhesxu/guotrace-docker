@@ -1,5 +1,10 @@
 # 裹迹 Docker 更新日志
 
+## Docker 版 0.4.19 · 2027-01-02
+
+- 修复首次安装解压正式版 ZIP 后在 `guotrace-docker/` 目录下直接运行 `python3 auto_update.py --install` 因默认项目名与镜像标签不匹配而报错的问题（在 `compose.yaml` 显式声明 `name: ${COMPOSE_PROJECT_NAME:-guotrace}`）。
+- 修复 `Verify public install` 工作流中旧版升级测试基线版本为本仓库已发布的 `v0.4.16`。
+
 ## Docker 版 0.4.18 · 2027-01-02
 
 - 过滤抖音商城「待收货 / 待使用」标签下混入的本地生活团购券、核销券等虚拟订单（如「待使用」「有效期至」「去使用」「免预约」等无物流单号的券类订单），避免其出现在「运输中」列表。
